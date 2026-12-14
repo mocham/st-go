@@ -34,6 +34,7 @@ func run(args []string) (code int) {
 	flags.BoolVar(recoverFile, "recover", false, "recover a govim swap")
 	readonly := flags.Bool("R", false, "open readonly (explicit :w! can write)")
 	noPreview := flags.Bool("no-preview", false, "disable automatic document preview")
+	saveHook := flags.String("save-hook", "", "shell command after each save (GOVIM_SAVED_PATH names the file)")
 	aiServer := flags.String("ai-server", "", "OpenCode V2 server (overrides %server and GOVIM_AI_SERVER; default: local service)")
 	aiServerSSH := flags.String("ai-server-ssh", "", "SSH tunnel destination: [user@]host (overrides %server-ssh and GOVIM_AI_SERVER_SSH)")
 	aiModel := flags.String("ai-model", "", "paragraph model: provider/model[#variant] (overrides document and GOVIM_AI_MODEL)")
@@ -89,6 +90,9 @@ func run(args []string) (code int) {
 		return listRecovery(options)
 	}
 	e := newEditor(options)
+	if *saveHook != "" {
+		e.afterSave = func(path string) error { return runSaveHook(*saveHook, path) }
+	}
 	model, modelErr := aiharness.ParseModel(*aiModel)
 	if modelErr != nil {
 		fmt.Fprintln(os.Stderr, "govim:", modelErr)

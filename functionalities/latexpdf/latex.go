@@ -39,6 +39,8 @@ type latexRenderContext struct {
 	beamer           *beamerDocument
 	frameDepth       int
 	colorBoxDefaults string
+	page             int
+	fboxSep          float64
 }
 
 type mathMacro struct {
@@ -94,6 +96,8 @@ func (renderer *latexRenderer) renderPrepared(prepared, body, digest string) ren
 		textSize:         1,
 		beamer:           parseBeamerDocument(prepared),
 		colorBoxDefaults: colorBoxDefaults(prepared),
+		page:             1,
+		fboxSep:          3,
 	}
 	html := context.renderBlocksAt(body, bodyOffset)
 	result := renderedLatex{
@@ -326,7 +330,10 @@ func (context *latexRenderContext) renderBlocks(source string) string {
 func (context *latexRenderContext) renderBlocksAt(source string, sourceOffset int) string {
 	previousSize := context.textSize
 	previousAlign := context.textAlign
-	defer func() { context.textSize, context.textAlign = previousSize, previousAlign }()
+	previousFboxSep := context.fboxSep
+	defer func() {
+		context.textSize, context.textAlign, context.fboxSep = previousSize, previousAlign, previousFboxSep
+	}()
 	var output strings.Builder
 	for len(source) > 0 {
 		trimmed := strings.TrimLeftFunc(source, unicode.IsSpace)
@@ -344,6 +351,29 @@ func (context *latexRenderContext) renderBlocksAt(source string, sourceOffset in
 			}
 			if alignment := latexTextAlignment(command); alignment != "" {
 				context.textAlign = alignment
+				source, sourceOffset = source[end:], sourceOffset+end
+				continue
+			}
+			if next, ok := context.applySetLength(source, command, end); ok {
+				source, sourceOffset = source[next:], sourceOffset+next
+				continue
+			}
+			if command == "fontsize" {
+				if size, next, ok := parseTeXFontSize(source, end); ok {
+					context.textSize = size
+					source, sourceOffset = source[next:], sourceOffset+next
+					continue
+				}
+			}
+			if command == "ifnum" {
+				if selected, next, branchOffset, ok := context.selectIfNum(source, end); ok {
+					output.WriteString(context.renderBlocksAt(selected, sourceOffset+branchOffset))
+					source, sourceOffset = source[next:], sourceOffset+next
+					continue
+				}
+			}
+			if command == "newpage" || command == "clearpage" {
+				context.page++
 				source, sourceOffset = source[end:], sourceOffset+end
 				continue
 			}
@@ -532,6 +562,9 @@ func (context *latexRenderContext) renderEnvironment(environment, options, conte
 	if declaration, declared := context.index.theorems[base]; declared {
 		return context.renderStatement(base, options, content, contentOffset, environmentOffset, declaration.Title)
 	}
+	if environment == "tabular*" {
+		return context.renderTabular(content, 2)
+	}
 	switch base {
 	case "math":
 		return context.renderMath(content, false)
@@ -566,7 +599,7 @@ func (context *latexRenderContext) renderEnvironment(environment, options, conte
 	case "align", "alignat", "flalign", "split", "eqnarray":
 		mathContent := stripMathTags(stripAlignatArgument(content))
 		return context.wrapNumberedMath(context.renderMath(`\begin{aligned}`+mathContent+`\end{aligned}`, true), environmentOffset, content)
-	case "gather", "multline":
+	case "gather", "multline", "gathered":
 		return context.wrapNumberedMath(context.renderMath(`\begin{gathered}`+stripMathTags(content)+`\end{gathered}`, true), environmentOffset, content)
 	case "CD":
 		return context.renderMath(`\begin{CD}`+content+`\end{CD}`, true)
@@ -605,7 +638,7 @@ func (context *latexRenderContext) renderEnvironment(environment, options, conte
 	}
 }
 
-var tableRulePattern = regexp.MustCompile(`\\(?:toprule|midrule|bottomrule|hline)\b|\\(?:cline|cmidrule)(?:\s*\([^)]*\))?\s*\{[^{}]*\}`)
+var tableRulePattern = regexp.MustCompile(`\\(?:toprule|midrule|bottomrule|hline)\b|\\(?:addlinespace)(?:\[[^\]]*\])?|\\(?:cline|cmidrule)(?:\s*\([^)]*\))?\s*\{[^{}]*\}`)
 var tableMacroDefinitionPattern = regexp.MustCompile(`\\(?:newcommand|renewcommand|providecommand)\*?\s*\{\s*\\([A-Za-z@]+)\s*\}\s*\{`)
 
 type tableMacroDefinition struct {
@@ -1142,7 +1175,10 @@ func (context *latexRenderContext) renderCitation(keys, notes []string) string {
 func (context *latexRenderContext) renderInline(source string) string {
 	previousSize := context.textSize
 	previousAlign := context.textAlign
-	defer func() { context.textSize, context.textAlign = previousSize, previousAlign }()
+	previousFboxSep := context.fboxSep
+	defer func() {
+		context.textSize, context.textAlign, context.fboxSep = previousSize, previousAlign, previousFboxSep
+	}()
 	return context.renderInlineState(source)
 }
 
@@ -1176,6 +1212,39 @@ func (context *latexRenderContext) renderInlineState(source string) string {
 				source = source[commandEnd:]
 				continue
 			}
+			if next, ok := context.applySetLength(source, command, commandEnd); ok {
+				source = source[next:]
+				continue
+			}
+			if command == "fontsize" {
+				if size, next, ok := parseTeXFontSize(source, commandEnd); ok {
+					previousSize := context.textSize
+					if previousSize == 0 {
+						previousSize = 1
+					}
+					context.textSize = size
+					output.WriteString(fmt.Sprintf(`<span data-tex-size="%g" style="font-size:%gem">`, size, roundTexScale(size/previousSize)))
+					output.WriteString(context.renderInlineState(source[next:]))
+					output.WriteString(`</span>`)
+					return output.String()
+				}
+			}
+			if command == "ifnum" {
+				if selected, next, _, ok := context.selectIfNum(source, commandEnd); ok {
+					source = selected + source[next:]
+					continue
+				}
+			}
+			if command == "begin" {
+				if environment, beginEnd, ok := parseEnvironmentStart(source); ok {
+					if content, envEnd, found := extractEnvironment(source, environment, beginEnd); found {
+						options := environmentOptions(source, environment, beginEnd)
+						output.WriteString(context.renderEnvironment(environment, options, content, 0, 0))
+						source = source[envEnd:]
+						continue
+					}
+				}
+			}
 			if end, ok := consumeNonRenderingTeXCommand(source, command, commandEnd); ok {
 				source = source[end:]
 				continue
@@ -1192,7 +1261,7 @@ func (context *latexRenderContext) renderInlineState(source string) string {
 					previousSize = 1
 				}
 				context.textSize = size
-				output.WriteString(fmt.Sprintf(`<span data-tex-size="%g" style="font-size:%gem">`, size, size/previousSize))
+				output.WriteString(fmt.Sprintf(`<span data-tex-size="%g" style="font-size:%gem">`, size, roundTexScale(size/previousSize)))
 				output.WriteString(context.renderInlineState(source[position:]))
 				output.WriteString(`</span>`)
 				return output.String()
@@ -1355,6 +1424,90 @@ func (context *latexRenderContext) renderInlineState(source string) string {
 						continue
 					}
 				}
+			case "sffamily", "sf":
+				output.WriteString(`<span class="sans-serif" style="font-family:sans-serif">`)
+				output.WriteString(context.renderInlineState(source[commandEnd:]))
+				output.WriteString(`</span>`)
+				return output.String()
+			case "colorbox":
+				color, next, syntaxOK, resolved := parseLatexColorArgument(source, commandEnd, context.colors)
+				if syntaxOK {
+					next = skipTeXSpace(source, next)
+					if content, end, contentOK := parseBraced(source, next); contentOK {
+						style := "display:inline-block;box-sizing:border-box;padding:" + formatTeXPoints(context.fboxSep) + ";"
+						if resolved {
+							style += "background-color:" + color.hex() + ";"
+						}
+						output.WriteString(`<span class="colorbox" style="` + style + `">`)
+						output.WriteString(context.renderInline(content))
+						output.WriteString(`</span>`)
+						source = source[end:]
+						continue
+					}
+				}
+			case "parbox":
+				next := skipOptionalArguments(source, commandEnd)
+				if width, afterWidth, ok := parseBraced(source, skipTeXSpace(source, next)); ok {
+					afterWidth = skipTeXSpace(source, afterWidth)
+					if content, end, contentOK := parseBraced(source, afterWidth); contentOK {
+						style := "display:inline-block;vertical-align:top;"
+						if css, valid := context.texExpressionCSS(width); valid {
+							style += "width:" + css + ";box-sizing:border-box;"
+						}
+						output.WriteString(`<span class="parbox" style="` + style + `">`)
+						output.WriteString(context.renderInline(content))
+						output.WriteString(`</span>`)
+						source = source[end:]
+						continue
+					}
+				}
+			case "hrule":
+				end, height := parseTeXRule(source, commandEnd)
+				if !validTeXDimension(height) {
+					height = "0.4pt"
+				}
+				output.WriteString(`<span class="latex-hrule" style="display:block;border-top:` + template.HTMLEscapeString(height) + ` solid currentColor;margin:2pt 0"></span>`)
+				source = source[end:]
+				continue
+			case "hyperlink":
+				if target, next, ok := parseBraced(source, position); ok {
+					next = skipTeXSpace(source, next)
+					if label, end, labelOK := parseBraced(source, next); labelOK {
+						target = normalizeTeXTarget(target)
+						output.WriteString(`<a class="hyperlink" href="#` + template.HTMLEscapeString(target) + `">` + context.renderInline(label) + `</a>`)
+						source = source[end:]
+						continue
+					}
+				}
+			case "pdfbookmark":
+				cursor := skipOptionalArguments(source, commandEnd)
+				if _, next, ok := parseBraced(source, cursor); ok {
+					next = skipTeXSpace(source, next)
+					if target, end, targetOK := parseBraced(source, next); targetOK {
+						target = normalizeTeXTarget(target)
+						output.WriteString(`<a class="pdf-bookmark" id="` + template.HTMLEscapeString(target) + `"></a>`)
+						source = source[end:]
+						continue
+					}
+				}
+			case "value":
+				if name, end, ok := parseBraced(source, position); ok {
+					value := 0
+					switch strings.TrimSpace(name) {
+					case "page":
+						value = context.page
+					}
+					output.WriteString(strconv.Itoa(value))
+					source = source[end:]
+					continue
+				}
+			case "caption":
+				cursor := skipOptionalArguments(source, commandEnd)
+				if argument, end, ok := parseBraced(source, cursor); ok {
+					output.WriteString(`<span class="caption">` + context.renderInline(argument) + `</span>`)
+					source = source[end:]
+					continue
+				}
 			case "href":
 				if target, next, ok := parseBraced(source, position); ok {
 					next = skipTeXSpace(source, next)
@@ -1430,12 +1583,19 @@ func (context *latexRenderContext) renderInlineState(source string) string {
 				source = source[commandEnd:]
 				continue
 			case "noindent", "centering", "raggedright", "raggedleft", "clearpage", "newpage", "par", "relax", "medskip", "smallskip", "bigskip", "vfill", "leavevmode", "strut":
+				if command == "newpage" || command == "clearpage" {
+					context.page++
+				}
 				source = source[commandEnd:]
 				continue
 			}
 			if definition, ok := context.macros[command]; ok && macroExpansions < 32 {
 				if replacement, end, valid := expandMathMacroInvocation(source, commandEnd, definition); valid {
-					source = "{" + replacement + "}" + source[end:]
+					if definition.arguments == 0 && !definition.hasOptional {
+						source = replacement + source[end:]
+					} else {
+						source = "{" + replacement + "}" + source[end:]
+					}
 					macroExpansions++
 					continue
 				}
@@ -1563,7 +1723,7 @@ func consumeNonRenderingTeXCommand(source, command string, commandEnd int) (int,
 	switch command {
 	case "makeatletter", "makeatother", "ExplSyntaxOn", "ExplSyntaxOff", "appendix",
 		"sloppy", "fussy", "onecolumn", "twocolumn", "frontmatter", "mainmatter", "backmatter",
-		"raggedbottom", "flushbottom":
+		"raggedbottom", "flushbottom", "nobreak", "allowbreak", "goodbreak", "filbreak", "selectfont", "fi":
 		return cursor, true
 	case "allowdisplaybreaks":
 		return consumeOptional(cursor), true
@@ -2274,6 +2434,10 @@ func escapedTextCommand(command string) (string, bool) {
 		return "§", true
 	case "ldots", "dots":
 		return "…", true
+	case "square", "Box":
+		return "□", true
+	case "blacksquare":
+		return "■", true
 	default:
 		return "", false
 	}
@@ -2652,12 +2816,17 @@ func normalizeMathForEngineProtected(source string, protected map[string]bool) s
 	source = unwrapMathLayoutCommands(source)
 	source = unwrapMathPDFStrings(source)
 	source = rewriteMathCompatibilityCommands(source, protected)
+	source = stripMathCommandArgumentsN(source, `\setlength`, 2)
+	source = strings.NewReplacer(`\begingroup`, ``, `\endgroup`, ``).Replace(source)
 	source = normalizeMathControlSpaces(source)
 	source = normalizeCDLeadingTabs(source)
 	source = groupTableEnvironments(source)
 	source = strings.NewReplacer(
 		`\lhook\joinrel\longrightarrow`, `\hookrightarrow`,
 		`\big/`, `/`,
+		`\Big/`, `/`,
+		`\bigg/`, `/`,
+		`\Bigg/`, `/`,
 		`\bbpi`, `\boldsymbol{\pi}`,
 		`\qedhere`, ``,
 		`\protect`, ``,
@@ -3162,6 +3331,10 @@ func normalizeCDLeadingTabs(source string) string {
 }
 
 func stripMathCommandArguments(source, command string) string {
+	return stripMathCommandArgumentsN(source, command, 1)
+}
+
+func stripMathCommandArgumentsN(source, command string, count int) string {
 	searchFrom := 0
 	for {
 		relative := strings.Index(source[searchFrom:], command)
@@ -3174,12 +3347,25 @@ func stripMathCommandArguments(source, command string) string {
 			searchFrom = commandEnd
 			continue
 		}
-		cursor := skipTeXSpace(source, commandEnd)
-		_, end, ok := parseBraced(source, cursor)
-		if !ok {
-			return source
+		cursor := commandEnd
+		end := commandEnd
+		valid := true
+		for range count {
+			cursor = skipTeXSpace(source, cursor)
+			if _, next, ok := parseBraced(source, cursor); ok {
+				end = next
+				cursor = next
+			} else {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			searchFrom = commandEnd
+			continue
 		}
 		source = source[:position] + source[end:]
+		searchFrom = position
 	}
 }
 

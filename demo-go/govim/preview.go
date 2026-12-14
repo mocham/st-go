@@ -252,6 +252,11 @@ func (e *Editor) saveBuffer(b *Buffer, force, noMove bool) error {
 	if err := b.save(force); err != nil {
 		return err
 	}
+	if e.afterSave != nil {
+		if err := e.afterSave(b.meta.Path); err != nil {
+			return fmt.Errorf("file saved; save hook failed: %w", err)
+		}
+	}
 	if e.preview != nil {
 		text := previewText(b)
 		e.preview.saved(e, b.meta.Path, &text, noMove)

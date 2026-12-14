@@ -135,6 +135,7 @@ type Editor struct {
 	emptyResult                      bool
 	insertSeparator                  string
 	runCommand                       func(string) error
+	afterSave                        func(string) error
 	compile                          func(string, bool) error
 	lastClick                        time.Time
 	clickAnchor, clickCount          int

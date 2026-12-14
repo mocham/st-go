@@ -77,6 +77,11 @@ private and locked, normally `.FILENAME.govim.swp` beside the file, with
 - Saves use synced atomic replacement, preserve Unix permissions and supported
   encoding/line endings, and detect external changes. `:w!` permits overwrite.
   Atomic replacement does not preserve hard-link identity, ACLs, or xattrs.
+- `--save-hook 'COMMAND'` runs a shell command after each successful save, with
+  `GOVIM_SAVED_PATH` set to the saved path. Hooks have a 10-second timeout; failure
+  reports that the file was saved and prevents `:wq` from silently exiting.
+  GA uses this with `ga edit --sync hook` to mirror quarantined editor files into
+  its SQLite text history.
 - Normal exits remove swaps; forced quit discards unsaved edits. Crashes,
   interruption, and input failures retain recovery files.
 - Recovery restores undo history and preserves a damaged journal before repair.

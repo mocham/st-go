@@ -134,7 +134,7 @@ func extractLatexSections(source string) []documentSection {
 func environmentRendersTextBlocks(environment string) bool {
 	switch strings.TrimSuffix(environment, "*") {
 	case "math", "equation", "displaymath", "align", "alignat", "flalign", "split",
-		"gather", "multline", "CD", "verbatim", "lstlisting", "minted",
+		"gather", "multline", "gathered", "CD", "verbatim", "lstlisting", "minted",
 		"tikzpicture", "flowchart", "tabular", "tabularx", "array", "markdowntable":
 		return false
 	default:
